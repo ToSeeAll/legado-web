@@ -49,8 +49,8 @@ docker run -d --name legado-web \
 ### 本地运行（无需 Docker）
 
 ```bash
-pip install -r backend/requirements.txt   # 可选；标准库即可运行
-python3 backend/server.py
+uv sync --no-dev              # 安装依赖到 .venv（首次需要）
+uv run python3 backend/server.py
 ```
 
 ---
@@ -154,6 +154,8 @@ docker run --rm -v legado-data:/data -v "$PWD":/bk alpine \
 ├── Dockerfile
 ├── docker-compose.yml
 ├── .dockerignore
+├── pyproject.toml         # uv 项目清单（依赖 + 元数据）
+├── uv.lock                # uv 锁定文件（可复现安装，需提交到 git）
 ├── backend/
 │   ├── server.py          # HTTP :1122 + WebSocket :1123 入口
 │   ├── api.py             # Controller（ReturnData / Book / BookSource / Rss / ReplaceRule）
@@ -161,7 +163,7 @@ docker run --rm -v legado-data:/data -v "$PWD":/bk alpine \
 │   ├── models.py          # 数据模型（Book / BookSource / RssSource / ReplaceRule / BookChapter）
 │   ├── book_engine.py     # 书源规则执行（搜索 / 详情 / 目录 / 正文）
 │   ├── rule_engine.py     # 正则净化 + bs4/lxml 解析
-│   └── requirements.txt
+│   └── webdav_sync.py     # WebDAV 同步（备份 zip + 阅读进度）
 └── frontend/
     ├── index.html
     ├── css/               # app / bookshelf / reader / search / source

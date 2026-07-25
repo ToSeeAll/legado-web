@@ -1,0 +1,32 @@
+[project]
+name = "legado-web"
+version = "0.1.0"
+description = "Docker port of the legado Android book reader's WebService layer with a native web UI"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "GPL-3.0-only" }
+authors = [{ name = "warpdotsys" }]
+keywords = ["legado", "book-reader", "webdav", "nanohttpd"]
+
+# Runtime dependencies. Mirrors the previous backend/requirements.txt —
+# uv.lock is now the source of truth for reproducible installs.
+dependencies = [
+    # Optional parsers improve book-source rule coverage. The server runs fine
+    # with only the standard library; these speed up HTML/XPath evaluation and
+    # are used by rule_engine.py if present.
+    "beautifulsoup4>=4.12",
+    "lxml>=5.0",
+    # WebDAV sync with the mobile legado app (backup zip + per-book progress).
+    # Imports as `webdav3.client.Client`.
+    "webdavclient3>=3.14.7",
+]
+
+[tool.uv]
+# This is an application, not a publishable library — tell uv not to build
+# the project itself, only resolve and install its dependencies.
+package = false
+
+[dependency-groups]
+dev = [
+    "ruff>=0.6",
+]

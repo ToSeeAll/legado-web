@@ -48,6 +48,10 @@ class Book:
     originOrder: int = 0
     variable: Optional[str] = None
     readConfig: Optional[str] = None
+    # syncTime is the last time progress was synced with WebDAV (epoch ms).
+    # legado's AppWebDav compares it against the remote file's lastModify to
+    # decide whether to pull. 0 means "never synced".
+    syncTime: int = 0
 
 
 @dataclass
@@ -79,6 +83,47 @@ class BookProgress:
     durChapterPos: int = 0
     durChapterTime: int = 0
     durChapterTitle: Optional[str] = None
+
+
+@dataclass
+class Bookmark:
+    """mirror of io.legado.app.data.entities.Bookmark — bookmark.json row."""
+    time: int = 0
+    bookName: str = ""
+    bookAuthor: str = ""
+    chapterIndex: int = 0
+    chapterPos: int = 0
+    chapterName: str = ""
+    bookText: str = ""
+    content: str = ""
+
+
+@dataclass
+class BookGroup:
+    """mirror of io.legado.app.data.entities.BookGroup — bookGroup.json row."""
+    groupId: int = 0
+    groupName: str = ""
+    bookSort: int = 0
+    enableRefresh: bool = True
+    order: int = 0
+    show: bool = False
+
+
+@dataclass
+class ReadRecord:
+    """mirror of io.legado.app.data.entities.ReadRecord — readRecord.json row."""
+    bookName: str = ""
+    readTime: int = 0
+    lastRead: int = 0
+    deviceId: str = ""
+
+
+@dataclass
+class SearchKeyword:
+    """mirror of io.legado.app.data.entities.SearchKeyword — searchHistory.json row."""
+    word: str = ""
+    usage: int = 0
+    lastUseTime: int = 0
 
 
 @dataclass

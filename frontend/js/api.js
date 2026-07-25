@@ -108,6 +108,15 @@
     deleteReplaceRule: (r) => post("/deleteReplaceRule", r),
     testReplaceRule: (rule, text) => post("/testReplaceRule", { rule, text }),
 
+    // WebDAV sync (web-port extension; not part of legado HttpServer.kt)
+    getWebDavConfig: () => get("/getWebDavConfig"),
+    saveWebDavConfig: (cfg) => post("/saveWebDavConfig", cfg),
+    testWebDav: (cfg) => post("/testWebDav", cfg),
+    getWebDavBackups: () => get("/getWebDavBackups"),
+    webDavBackup: (deviceName) => post("/webDavBackup", { deviceName }),
+    webDavRestore: (name) => post("/webDavRestore", name ? { name } : {}),
+    syncBookProgress: () => post("/syncBookProgress", {}),
+
     // Search + debug (websocket)
     search: (key, handlers) => ws("/searchBook", { key }, handlers),
     debugSource: (tag, key, handlers) =>

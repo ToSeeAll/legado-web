@@ -14,6 +14,7 @@ from dataclasses import asdict, fields, is_dataclass
 
 from models import (
     Book, BookChapter, BookSource, RssSource, ReplaceRule,
+    Bookmark, BookGroup, ReadRecord, SearchKeyword,
 )
 
 
@@ -66,7 +67,8 @@ CREATE TABLE IF NOT EXISTS books (
     "order" INTEGER DEFAULT 0,
     originOrder INTEGER DEFAULT 0,
     variable TEXT,
-    readConfig TEXT
+    readConfig TEXT,
+    syncTime INTEGER DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS chapters (
@@ -180,6 +182,58 @@ CREATE TABLE IF NOT EXISTS read_config (
     key TEXT PRIMARY KEY,
     value TEXT
 );
+
+-- Tables below mirror additional legado entities so WebDAV backup/restore
+-- round-trips losslessly. Schemas follow app/src/main/java/io/legado/app/data/entities.
+
+CREATE TABLE IF NOT EXISTS bookmarks (
+    "time" INTEGER PRIMARY KEY,
+    bookName TEXT DEFAULT '',
+    bookAuthor TEXT DEFAULT '',
+    chapterIndex INTEGER DEFAULT 0,
+    chapterPos INTEGER DEFAULT 0,
+    chapterName TEXT DEFAULT '',
+    bookText TEXT DEFAULT '',
+    content TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS book_groups (
+    groupId INTEGER PRIMARY KEY,
+    groupName TEXT DEFAULT '',
+    bookSort INTEGER DEFAULT 0,
+    enableRefresh INTEGER DEFAULT 1,
+    "order" INTEGER DEFAULT 0,
+    show INTEGER DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS read_records (
+    bookName TEXT NOT NULL,
+    deviceId TEXT NOT NULL,
+    readTime INTEGER DEFAULT 0,
+    lastRead INTEGER DEFAULT 0,
+    PRIMARY KEY (bookName, deviceId)
+);
+
+CREATE TABLE IF NOT EXISTS search_keywords (
+    word TEXT PRIMARY KEY,
+    usage INTEGER DEFAULT 0,
+    lastUseTime INTEGER DEFAULT 0
+);
+
+-- Stores backup files the web port doesn't schema-decode (rssStar, sourceSub,
+-- txtTocRule, httpTTS, keyboardAssists, dictRule, servers, readConfig,
+-- shareReadConfig, themeConfig, bookCover, config.xml, directLinkUpload).
+-- On backup these are written back verbatim so a phone restore loses nothing.
+CREATE TABLE IF NOT EXISTS backup_raw_files (
+    name TEXT PRIMARY KEY,
+    content TEXT
+);
+
+-- WebDAV sync configuration (single-row key/value store).
+CREATE TABLE IF NOT EXISTS webdav_config (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
 """
 
 # Columns where the model field is a nested dataclass / dict stored as JSON.
@@ -204,7 +258,20 @@ BOOL_COLUMNS_REPLACE = {
 def init_db() -> None:
     conn = get_conn()
     conn.executescript(SCHEMA)
+    _migrate(conn)
     conn.commit()
+
+
+def _migrate(conn) -> None:
+    """Idempotent column adds for existing databases created before WebDAV sync.
+
+    CREATE TABLE IF NOT EXISTS can't add columns to an existing table, so we
+    check PRAGMA table_info and ALTER TABLE when the column is missing. New
+    databases already get these from SCHEMA, so this is a no-op there.
+    """
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(books)")}
+    if "syncTime" not in cols:
+        conn.execute("ALTER TABLE books ADD COLUMN syncTime INTEGER DEFAULT 0")
 
 
 def _to_bool(v) -> bool:
@@ -236,6 +303,7 @@ def _book_from_row(row) -> Book:
         canUpdate=_to_bool(row["canUpdate"]),
         order=row["order"], originOrder=row["originOrder"],
         variable=row["variable"], readConfig=row["readConfig"],
+        syncTime=row["syncTime"] if "syncTime" in row.keys() else 0,
     )
 
 
@@ -288,8 +356,8 @@ class BookDao:
              latestChapterTitle,latestChapterTime,lastCheckTime,lastCheckCount,
              totalChapterNum,durChapterTitle,durChapterIndex,durChapterPos,
              durChapterTime,wordCount,canUpdate,"order",originOrder,
-             variable,readConfig)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+             variable,readConfig,syncTime)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (book.bookUrl, book.tocUrl, book.origin, book.originName,
              book.name, book.author, book.kind, book.customTag,
              book.coverUrl, book.customCoverUrl, book.intro, book.customIntro,
@@ -299,7 +367,7 @@ class BookDao:
              book.durChapterTitle, book.durChapterIndex, book.durChapterPos,
              book.durChapterTime, book.wordCount,
              1 if book.canUpdate else 0, book.order, book.originOrder,
-             book.variable, book.readConfig),
+             book.variable, book.readConfig, book.syncTime),
         )
         conn.commit()
 
@@ -563,6 +631,265 @@ class ReadConfigDao:
         conn.execute(
             "INSERT OR REPLACE INTO read_config (key, value) VALUES ('web', ?)",
             (value,),
+        )
+        conn.commit()
+
+
+# ---------------------------------------------------------------------------
+# DAOs for WebDAV-synced entities (bookmarks, groups, read records, search
+# history, raw backup files, webdav config). Patterns mirror ReplaceRuleDao.
+# ---------------------------------------------------------------------------
+
+def _bookmark_from_row(row) -> Bookmark:
+    return Bookmark(
+        time=row["time"], bookName=row["bookName"], bookAuthor=row["bookAuthor"],
+        chapterIndex=row["chapterIndex"], chapterPos=row["chapterPos"],
+        chapterName=row["chapterName"], bookText=row["bookText"],
+        content=row["content"],
+    )
+
+
+class BookmarkDao:
+    @staticmethod
+    def all() -> List[Bookmark]:
+        conn = get_conn()
+        rows = conn.execute(
+            'SELECT * FROM bookmarks ORDER BY "time"'
+        ).fetchall()
+        return [_bookmark_from_row(r) for r in rows]
+
+    @staticmethod
+    def insert(b: Bookmark) -> None:
+        conn = get_conn()
+        conn.execute(
+            """INSERT OR REPLACE INTO bookmarks
+            ("time",bookName,bookAuthor,chapterIndex,chapterPos,
+             chapterName,bookText,content)
+            VALUES (?,?,?,?,?,?,?,?)""",
+            (b.time, b.bookName, b.bookAuthor, b.chapterIndex,
+             b.chapterPos, b.chapterName, b.bookText, b.content),
+        )
+        conn.commit()
+
+    @staticmethod
+    def replace_all(items: List[Bookmark]) -> None:
+        conn = get_conn()
+        conn.execute("DELETE FROM bookmarks")
+        for b in items:
+            BookmarkDao.insert(b)
+
+    @staticmethod
+    def delete_all() -> None:
+        conn = get_conn()
+        conn.execute("DELETE FROM bookmarks")
+        conn.commit()
+
+
+def _bookgroup_from_row(row) -> BookGroup:
+    return BookGroup(
+        groupId=row["groupId"], groupName=row["groupName"],
+        bookSort=row["bookSort"],
+        enableRefresh=_to_bool(row["enableRefresh"]),
+        order=row["order"], show=_to_bool(row["show"]),
+    )
+
+
+class BookGroupDao:
+    @staticmethod
+    def all() -> List[BookGroup]:
+        conn = get_conn()
+        rows = conn.execute(
+            'SELECT * FROM book_groups ORDER BY "order"'
+        ).fetchall()
+        return [_bookgroup_from_row(r) for r in rows]
+
+    @staticmethod
+    def insert(g: BookGroup) -> None:
+        conn = get_conn()
+        conn.execute(
+            """INSERT OR REPLACE INTO book_groups
+            (groupId,groupName,bookSort,enableRefresh,"order",show)
+            VALUES (?,?,?,?,?,?)""",
+            (g.groupId, g.groupName, g.bookSort,
+             1 if g.enableRefresh else 0, g.order, 1 if g.show else 0),
+        )
+        conn.commit()
+
+    @staticmethod
+    def replace_all(items: List[BookGroup]) -> None:
+        conn = get_conn()
+        conn.execute("DELETE FROM book_groups")
+        for g in items:
+            BookGroupDao.insert(g)
+
+    @staticmethod
+    def delete_all() -> None:
+        conn = get_conn()
+        conn.execute("DELETE FROM book_groups")
+        conn.commit()
+
+
+def _readrecord_from_row(row) -> ReadRecord:
+    return ReadRecord(
+        bookName=row["bookName"], readTime=row["readTime"],
+        lastRead=row["lastRead"], deviceId=row["deviceId"],
+    )
+
+
+class ReadRecordDao:
+    @staticmethod
+    def all() -> List[ReadRecord]:
+        conn = get_conn()
+        rows = conn.execute(
+            "SELECT * FROM read_records ORDER BY lastRead DESC"
+        ).fetchall()
+        return [_readrecord_from_row(r) for r in rows]
+
+    @staticmethod
+    def get(book_name: str, device_id: str) -> Optional[ReadRecord]:
+        conn = get_conn()
+        row = conn.execute(
+            "SELECT * FROM read_records WHERE bookName=? AND deviceId=?",
+            (book_name, device_id),
+        ).fetchone()
+        return _readrecord_from_row(row) if row else None
+
+    @staticmethod
+    def insert(r: ReadRecord) -> None:
+        conn = get_conn()
+        conn.execute(
+            """INSERT OR REPLACE INTO read_records
+            (bookName,deviceId,readTime,lastRead) VALUES (?,?,?,?)""",
+            (r.bookName, r.deviceId, r.readTime, r.lastRead),
+        )
+        conn.commit()
+
+    @staticmethod
+    def replace_all(items: List[ReadRecord]) -> None:
+        conn = get_conn()
+        conn.execute("DELETE FROM read_records")
+        for r in items:
+            ReadRecordDao.insert(r)
+
+    @staticmethod
+    def delete_all() -> None:
+        conn = get_conn()
+        conn.execute("DELETE FROM read_records")
+        conn.commit()
+
+
+def _searchkeyword_from_row(row) -> SearchKeyword:
+    return SearchKeyword(
+        word=row["word"], usage=row["usage"], lastUseTime=row["lastUseTime"],
+    )
+
+
+class SearchKeywordDao:
+    @staticmethod
+    def all() -> List[SearchKeyword]:
+        conn = get_conn()
+        rows = conn.execute(
+            "SELECT * FROM search_keywords ORDER BY lastUseTime DESC"
+        ).fetchall()
+        return [_searchkeyword_from_row(r) for r in rows]
+
+    @staticmethod
+    def insert(k: SearchKeyword) -> None:
+        conn = get_conn()
+        conn.execute(
+            """INSERT OR REPLACE INTO search_keywords
+            (word,usage,lastUseTime) VALUES (?,?,?)""",
+            (k.word, k.usage, k.lastUseTime),
+        )
+        conn.commit()
+
+    @staticmethod
+    def replace_all(items: List[SearchKeyword]) -> None:
+        conn = get_conn()
+        conn.execute("DELETE FROM search_keywords")
+        for k in items:
+            SearchKeywordDao.insert(k)
+
+    @staticmethod
+    def delete_all() -> None:
+        conn = get_conn()
+        conn.execute("DELETE FROM search_keywords")
+        conn.commit()
+
+
+class RawFileDao:
+    """Stores backup files the web port doesn't decode, for lossless round-trip."""
+
+    @staticmethod
+    def all() -> List[dict]:
+        conn = get_conn()
+        rows = conn.execute(
+            "SELECT name, content FROM backup_raw_files ORDER BY name"
+        ).fetchall()
+        return [{"name": r["name"], "content": r["content"]} for r in rows]
+
+    @staticmethod
+    def get(name: str) -> Optional[str]:
+        conn = get_conn()
+        row = conn.execute(
+            "SELECT content FROM backup_raw_files WHERE name=?", (name,)
+        ).fetchone()
+        return row["content"] if row else None
+
+    @staticmethod
+    def upsert(name: str, content: str) -> None:
+        conn = get_conn()
+        conn.execute(
+            "INSERT OR REPLACE INTO backup_raw_files (name, content) VALUES (?, ?)",
+            (name, content),
+        )
+        conn.commit()
+
+    @staticmethod
+    def delete(name: str) -> None:
+        conn = get_conn()
+        conn.execute("DELETE FROM backup_raw_files WHERE name=?", (name,))
+        conn.commit()
+
+
+class WebDavConfigDao:
+    """Key/value store for WebDAV sync settings (url, account, password, ...)."""
+
+    DEFAULTS = {
+        "url": "",
+        "account": "",
+        "password": "",
+        "dir": "",
+        "deviceName": "legado-web",
+        "syncBookProgress": "1",   # stored as "0"/"1" for consistency with bool cols
+        "enabled": "0",
+        "lastBackupTime": "0",
+    }
+
+    @staticmethod
+    def get(key: str, default: Optional[str] = None) -> str:
+        conn = get_conn()
+        row = conn.execute(
+            "SELECT value FROM webdav_config WHERE key=?", (key,)
+        ).fetchone()
+        if row:
+            return row["value"]
+        return default if default is not None else WebDavConfigDao.DEFAULTS.get(key, "")
+
+    @staticmethod
+    def get_all() -> dict:
+        d = dict(WebDavConfigDao.DEFAULTS)
+        conn = get_conn()
+        for row in conn.execute("SELECT key, value FROM webdav_config").fetchall():
+            d[row["key"]] = row["value"]
+        return d
+
+    @staticmethod
+    def set(key: str, value: str) -> None:
+        conn = get_conn()
+        conn.execute(
+            "INSERT OR REPLACE INTO webdav_config (key, value) VALUES (?, ?)",
+            (key, value),
         )
         conn.commit()
 

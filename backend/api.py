@@ -17,6 +17,7 @@ from models import (
 from database import (
     BookDao, BookSourceDao, RssSourceDao, ReplaceRuleDao,
     BookChapterDao, ReadConfigDao,
+    WebDavConfigDao,
 )
 from book_engine import (
     search_book, get_book_info, get_chapter_list, get_content,
@@ -196,7 +197,12 @@ class BookController:
         book.durChapterPos = int(d.get("durChapterPos", 0))
         book.durChapterTime = int(d.get("durChapterTime", 0))
         book.durChapterTitle = d.get("durChapterTitle")
+        # Mark syncTime so WebDAV progress sync knows this is the newest local
+        # copy, then upload to WebDAV if sync is enabled (matches legado's
+        # AppWebDav.uploadBookProgress hook on every progress save).
+        book.syncTime = int(time.time() * 1000)
         BookDao.update(book)
+        _maybe_upload_progress(book)
         return rd.set_data("")
 
     @staticmethod
@@ -426,3 +432,166 @@ class ReplaceRuleController:
         except re.error as e:
             return rd.set_error_msg(f"正则错误: {e}")
         return rd.set_data(result)
+
+
+# ---------------------------------------------------------------------------
+# WebDAV sync — config, test, backup, restore, progress sync.
+# These endpoints are NOT part of legado's HttpServer.kt (WebDAV is app-internal
+# on Android). They are web-port extensions so the Docker instance can act as
+# another peer in the same WebDAV folder as a phone.
+# ---------------------------------------------------------------------------
+
+def _maybe_upload_progress(book: Book) -> None:
+    """Best-effort upload of book progress to WebDAV after a local save.
+
+    Mirrors legado's AppWebDav.uploadBookProgress hook: no-op when sync is
+    disabled, swallows errors so the save flow itself never fails.
+    """
+    try:
+        cfg = WebDavConfigDao.get_all()
+        if cfg.get("enabled") != "1" or cfg.get("syncBookProgress") != "1":
+            return
+        if not cfg.get("url") or not cfg.get("account") or not cfg.get("password"):
+            return
+        from webdav_sync import WebDavSync
+        WebDavSync(cfg).upload_progress(book)
+    except Exception as e:
+        import sys
+        sys.stderr.write(f"[webdav] progress upload hook failed: {e}\n")
+
+
+class WebDavController:
+    @staticmethod
+    def get_config() -> ReturnData:
+        rd = ReturnData()
+        cfg = WebDavConfigDao.get_all()
+        # Never echo the password back to the client; send a sentinel so the
+        # frontend can detect "unchanged" on save.
+        cfg["password"] = "***" if cfg.get("password") else ""
+        return rd.set_data(cfg)
+
+    @staticmethod
+    def save_config(post_data: Optional[str]) -> ReturnData:
+        rd = ReturnData()
+        d = _parse_json(post_data)
+        if not isinstance(d, dict):
+            return rd.set_error_msg("数据不能为空")
+        url = (d.get("url") or "").strip()
+        account = (d.get("account") or "").strip()
+        password = d.get("password") or ""
+        dir_ = (d.get("dir") or "").strip().strip("/")
+        device_name = (d.get("deviceName") or "legado-web").strip() or "legado-web"
+        sync_progress = "1" if d.get("syncBookProgress") else "0"
+        enabled = "1" if d.get("enabled") else "0"
+        if not url or not account:
+            return rd.set_error_msg("url 和 account 不能为空")
+        # If the client sent the password sentinel back unchanged, keep the
+        # existing one (so the user can edit other fields without re-entering it).
+        if password == "***" or password == "":
+            existing = WebDavConfigDao.get("password")
+            password = existing or ""
+        WebDavConfigDao.set("url", url)
+        WebDavConfigDao.set("account", account)
+        WebDavConfigDao.set("password", password)
+        WebDavConfigDao.set("dir", dir_)
+        WebDavConfigDao.set("deviceName", device_name)
+        WebDavConfigDao.set("syncBookProgress", sync_progress)
+        WebDavConfigDao.set("enabled", enabled)
+        return rd.set_data("")
+
+    @staticmethod
+    def test(post_data: Optional[str]) -> ReturnData:
+        rd = ReturnData()
+        d = _parse_json(post_data) if post_data else {}
+        # Use provided values, falling back to stored config (so the user can
+        # test before saving).
+        stored = WebDavConfigDao.get_all()
+        cfg = {
+            "url": (d.get("url") or stored.get("url", "")).strip(),
+            "account": (d.get("account") or stored.get("account", "")).strip(),
+            "password": d.get("password") or stored.get("password", ""),
+            "dir": (d.get("dir") or stored.get("dir", "")).strip().strip("/"),
+            "deviceName": stored.get("deviceName", "legado-web"),
+        }
+        if cfg["password"] == "***":
+            cfg["password"] = stored.get("password", "")
+        if not cfg["url"] or not cfg["account"] or not cfg["password"]:
+            return rd.set_error_msg("url/account/password 不能为空")
+        try:
+            from webdav_sync import WebDavSync
+            sync = WebDavSync(cfg)
+            sync.test()
+            sync.ensure_dirs()
+        except Exception as e:
+            return rd.set_error_msg(str(e))
+        return rd.set_data("连接成功，已创建同步目录")
+
+    @staticmethod
+    def list_backups() -> ReturnData:
+        rd = ReturnData()
+        cfg = WebDavConfigDao.get_all()
+        if cfg.get("enabled") != "1":
+            return rd.set_error_msg("WebDAV 未启用")
+        try:
+            from webdav_sync import WebDavSync
+            data = WebDavSync(cfg).list_backups()
+        except Exception as e:
+            return rd.set_error_msg(str(e))
+        return rd.set_data(data)
+
+    @staticmethod
+    def backup(post_data: Optional[str]) -> ReturnData:
+        rd = ReturnData()
+        cfg = WebDavConfigDao.get_all()
+        if cfg.get("enabled") != "1":
+            return rd.set_error_msg("WebDAV 未启用")
+        d = _parse_json(post_data) if post_data else {}
+        device = (d.get("deviceName") or cfg.get("deviceName", "legado-web")).strip()
+        try:
+            from webdav_sync import WebDavSync
+            name = WebDavSync(cfg).upload_backup(device)
+        except Exception as e:
+            return rd.set_error_msg(str(e))
+        return rd.set_data({"name": name})
+
+    @staticmethod
+    def restore(post_data: Optional[str]) -> ReturnData:
+        rd = ReturnData()
+        cfg = WebDavConfigDao.get_all()
+        if cfg.get("enabled") != "1":
+            return rd.set_error_msg("WebDAV 未启用")
+        d = _parse_json(post_data) if post_data else {}
+        name = (d.get("name") or "").strip()
+        try:
+            from webdav_sync import WebDavSync, restore_from_dir
+            sync = WebDavSync(cfg)
+            if not name:
+                backups = sync.list_backups()
+                if not backups:
+                    return rd.set_error_msg("远端没有备份")
+                name = backups[0]["name"]
+            import shutil
+            dir_path = sync.download_backup(name)
+            try:
+                this_device = cfg.get("deviceName", "legado-web")
+                summary = restore_from_dir(dir_path, this_device)
+            finally:
+                shutil.rmtree(dir_path, ignore_errors=True)
+        except Exception as e:
+            return rd.set_error_msg(str(e))
+        return rd.set_data({"name": name, "summary": summary})
+
+    @staticmethod
+    def sync_progress() -> ReturnData:
+        rd = ReturnData()
+        cfg = WebDavConfigDao.get_all()
+        if cfg.get("enabled") != "1":
+            return rd.set_error_msg("WebDAV 未启用")
+        if cfg.get("syncBookProgress") != "1":
+            return rd.set_error_msg("阅读进度同步未开启")
+        try:
+            from webdav_sync import WebDavSync
+            updated = WebDavSync(cfg).download_all_progress()
+        except Exception as e:
+            return rd.set_error_msg(str(e))
+        return rd.set_data({"updated": updated})

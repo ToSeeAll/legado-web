@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from api import (
     ReturnData, BookController, BookSourceController,
-    RssSourceController, ReplaceRuleController,
+    RssSourceController, ReplaceRuleController, WebDavController,
 )
 from database import init_db, BookSourceDao, seed_demo_data
 from book_engine import search_book, get_book_info, get_chapter_list, get_content
@@ -71,6 +71,10 @@ def handle_get(uri: str, params: dict) -> bytes:
             rd = RssSourceController.sources()
         elif uri == "/getReplaceRules":
             rd = ReplaceRuleController.all_rules()
+        elif uri == "/getWebDavConfig":
+            rd = WebDavController.get_config()
+        elif uri == "/getWebDavBackups":
+            rd = WebDavController.list_backups()
         else:
             return None  # signal: serve static asset
     except Exception as e:
@@ -107,6 +111,16 @@ def handle_post(uri: str, body: str) -> bytes:
             rd = ReplaceRuleController.delete(body)
         elif uri == "/testReplaceRule":
             rd = ReplaceRuleController.test_rule(body)
+        elif uri == "/saveWebDavConfig":
+            rd = WebDavController.save_config(body)
+        elif uri == "/testWebDav":
+            rd = WebDavController.test(body)
+        elif uri == "/webDavBackup":
+            rd = WebDavController.backup(body)
+        elif uri == "/webDavRestore":
+            rd = WebDavController.restore(body)
+        elif uri == "/syncBookProgress":
+            rd = WebDavController.sync_progress()
         else:
             rd = ReturnData().set_error_msg(f"未知接口: {uri}")
     except Exception as e:

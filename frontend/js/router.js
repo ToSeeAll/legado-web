@@ -10,6 +10,7 @@
     { path: /^\/bookSource\/?$/, view: "BookSourceView", nav: "bookSource" },
     { path: /^\/rssSource\/?$/, view: "RssSourceView", nav: "rssSource" },
     { path: /^\/replaceRule\/?$/, view: "ReplaceRuleView", nav: "replaceRule" },
+    { path: /^\/webdav\/?$/, view: "WebDavView", nav: "webdav" },
     { path: /^\/about\/?$/, view: "AboutView", nav: "about" },
   ];
 

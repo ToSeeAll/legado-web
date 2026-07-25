@@ -29,3 +29,7 @@ frontend/dist/
 *.db-journal
 /tmp/
 .env
+
+# sample backup data (reference only, must not enter the image)
+备份内容/
+.trae/

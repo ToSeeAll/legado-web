@@ -25,3 +25,5 @@ frontend/dist/
 # env
 .env
 .env.*
+.trae
+备份内容
