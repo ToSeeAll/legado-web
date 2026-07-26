@@ -58,6 +58,28 @@ uv run python3 backend/server.py   # local, no docker (uses .venv from uv.lock)
 - Repo: `warpdotsys/legado-web` (org already has `legado` = original source — don't reuse the name).
   Created via `POST /orgs/warpdotsys/repos`. Push with token in URL, then reset remote to clean URL.
 
+## CI/CD — GitHub Actions → GHCR
+- Workflow: `.github/workflows/docker-publish.yml`. Builds the Dockerfile and
+  pushes to `ghcr.io/warpdotsys/legado-web`.
+- Triggers: push to `main`/`master`, tags `v*`, PRs (PRs build but don't push —
+  Dockerfile validation only), and `workflow_dispatch` for manual runs.
+- Auth: the default `GITHUB_TOKEN` with `packages: write` — no PAT needed.
+- Multi-arch: `linux/amd64` + `linux/arm64` via QEMU. Drop `linux/arm64` from
+  `platforms:` if builds are too slow and you only target x86_64.
+- Tagging (via `docker/metadata-action@v5`):
+  `latest` (default branch only), `<branch>`, `pr-<n>`, `<version>`/`<major>.<minor>`/`<major>`
+  (from `v*` tags), `sha-<short>` (every build).
+- Build cache: `type=gha` (GitHub Actions cache) for both `cache-from` and
+  `cache-to: type=gha,mode=max`. First build is slow; subsequent builds reuse
+  the cached layers.
+- Provenance + SBOM attached to the image on GHCR (SLSA supply-chain metadata).
+- **The de.medwarp.cn DNS gotcha does NOT apply here** — GitHub runners have
+  working DNS, so the buildx default network resolves pypi.org fine. The
+  `network: host` in `docker-compose.yml` is only for the deploy host.
+- First run creates the package under the `warpdotsys` org; visibility
+  inherits from the repo (public repo → public package). Change in
+  `https://github.com/orgs/warpdotsys/packages/container/legado-web/settings`.
+
 ## legado API path conventions (gotcha — don't second-guess)
 These are the ACTUAL legado paths (matching HttpServer.kt), not intuitive ones:
 - `/saveBook` (capital B), `/deleteBook` — NOT /savebook, /deletebook

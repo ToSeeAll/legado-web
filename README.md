@@ -21,6 +21,23 @@
 
 ### Docker（推荐）
 
+**方式 A：直接拉取预构建镜像**（无需本地构建，由 GitHub Actions 自动发布到 GHCR）
+
+```bash
+docker pull ghcr.io/warpdotsys/legado-web:latest
+docker run -d --name legado-web \
+  -p 1122:1122 -p 1123:1123 \
+  -v legado-data:/data \
+  --restart unless-stopped \
+  ghcr.io/warpdotsys/legado-web:latest
+# 打开 http://localhost:1122
+```
+
+> 镜像支持 `linux/amd64` 和 `linux/arm64` 双架构，Apple Silicon / ARM 服务器可直接拉取。
+> 标签：`latest`（main 分支）、`v1.2.3` / `1.2` / `1`（语义化版本 tag）、`sha-<短哈希>`（可追溯）。
+
+**方式 B：从源码构建**
+
 ```bash
 docker compose up -d --build
 # 打开 http://localhost:1122
